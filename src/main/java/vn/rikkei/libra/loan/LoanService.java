@@ -1,6 +1,8 @@
 package vn.rikkei.libra.loan;
 
 import java.time.LocalDate;
+import java.util.List;
+import java.util.Set;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,7 +38,7 @@ public class LoanService {
         loan.setReaderEmail(req.readerEmail().trim().toLowerCase());
         LocalDate today = LocalDate.now();
         loan.setBorrowedAt(today);
-        loan.setDueDate(today.plusWeeks(LOAN_DAYS));
+        loan.setDueDate(today.plusDays(LOAN_DAYS));
         return LoanResponse.from(loanRepository.save(loan));
     }
 
@@ -48,7 +50,45 @@ public class LoanService {
         }
         loan.setReturnedAt(LocalDate.now());
         Book book = loan.getBook();
-        book.setAvailableCopies(book.getAvailableCopies() - 1);
+        book.setAvailableCopies(book.getAvailableCopies() + 1);
         return LoanResponse.from(loan);
+    }
+
+    public LoanResponse renew(Long loanId) {
+        Loan loan = loanRepository.findById(loanId)
+                .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy lượt mượn id=" + loanId));
+        if (loan.getReturnedAt() != null) {
+            throw new BusinessException(HttpStatus.CONFLICT, "ALREADY_RETURNED", "Lượt mượn này đã trả sách");
+        }
+        LocalDate today = LocalDate.now();
+        if (loan.getDueDate().isBefore(today)) {
+            throw new BusinessException(HttpStatus.CONFLICT, "OVERDUE", "Lượt mượn đã quá hạn, không thể gia hạn");
+        }
+        int currentRenewCount = loan.getRenewCount() == null ? 0 : loan.getRenewCount();
+        if (currentRenewCount >= 2) {
+            throw new BusinessException(HttpStatus.CONFLICT, "RENEW_LIMIT", "Đã đạt giới hạn số lần gia hạn");
+        }
+        loan.setDueDate(loan.getDueDate().plusDays(7));
+        loan.setRenewCount(currentRenewCount + 1);
+        return LoanResponse.from(loan);
+    }
+
+    @Transactional(readOnly = true)
+    public List<ReaderLoanResponse> getReaderLoans(String email, String status) {
+        String normalizedStatus = null;
+        if (status != null && !status.isBlank()) {
+            normalizedStatus = status.trim().toUpperCase();
+            if (!Set.of("RETURNED", "OVERDUE", "ACTIVE").contains(normalizedStatus)) {
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "BAD_REQUEST",
+                        "Trạng thái không hợp lệ: " + status);
+            }
+        }
+        String normalizedEmail = email.trim().toLowerCase();
+        LocalDate today = LocalDate.now();
+        String filterStatus = normalizedStatus;
+        return loanRepository.findByReaderEmailOrderByDueDateAscIdAsc(normalizedEmail).stream()
+                .map(loan -> ReaderLoanResponse.from(loan, today))
+                .filter(res -> filterStatus == null || res.status().equals(filterStatus))
+                .toList();
     }
 }
